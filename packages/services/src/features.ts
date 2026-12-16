@@ -35,10 +35,12 @@ export function isFeatureEnabled(
 ): boolean {
   // widened so an empty registry (`Feature` = never) still typechecks
   const allowlist: Record<string, ReadonlyArray<number>> = featureWorkspaces;
-  return (
-    (allowlist[feature]?.includes(workspace.id) ?? false) ||
-    envFeatures.has(feature)
-  );
+  // The ids are workspaces of openstatus.dev. A self-hosted instance numbers its own
+  // from 1, and without `workflows` nothing would drain the outbox they opt in to.
+  const isHostedWorkspace =
+    process.env.SELF_HOST !== "true" &&
+    (allowlist[feature]?.includes(workspace.id) ?? false);
+  return isHostedWorkspace || envFeatures.has(feature);
 }
 
 export function enabledFeatures(workspace: Pick<Workspace, "id">): Feature[] {
