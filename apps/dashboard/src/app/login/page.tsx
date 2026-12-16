@@ -14,6 +14,7 @@ import {
   AuthPanelTitle,
 } from "@/components/content/layout/auth-panel";
 import { signIn } from "@/lib/auth";
+import { googleOnly } from "@/lib/auth/providers";
 
 import { EmailForm } from "./_components/email-form";
 import { LoginButton } from "./_components/login-button";
@@ -54,6 +55,23 @@ export default async function Page(props: {
   const searchParams = await props.searchParams;
   const { redirectTo, error } = searchParamsCache.parse(searchParams);
 
+  const googleForm = (
+    <FormRoot
+      layout="none"
+      action={async (formData: FormData) => {
+        "use server";
+        await signIn("google", {
+          redirectTo: await takeRedirectTo(formData),
+        });
+      }}
+    >
+      <RedirectToInput redirectTo={redirectTo ?? undefined} />
+      <LoginButton type="submit" provider="google" variant="default">
+        <GoogleIcon /> Continue with Google
+      </LoginButton>
+    </FormRoot>
+  );
+
   return (
     <AuthPanel>
       <AuthPanelHeader>
@@ -68,52 +86,43 @@ export default async function Page(props: {
         </AuthPanelNote>
       ) : null}
       <AuthPanelContent gap="3">
-        <EmailForm redirectTo={redirectTo ?? undefined} sso={hasWorkOS}>
-          <FormRoot
-            layout="none"
-            action={async (formData: FormData) => {
-              "use server";
-              await signIn("github", {
-                redirectTo: await takeRedirectTo(formData),
-              });
-            }}
-          >
-            <RedirectToInput redirectTo={redirectTo ?? undefined} />
-            <LoginButton type="submit" provider="github" variant="default">
-              <GitHubIcon /> Continue with GitHub
-            </LoginButton>
-          </FormRoot>
-          <FormRoot
-            layout="none"
-            action={async (formData: FormData) => {
-              "use server";
-              await signIn("google", {
-                redirectTo: await takeRedirectTo(formData),
-              });
-            }}
-          >
-            <RedirectToInput redirectTo={redirectTo ?? undefined} />
-            <LoginButton type="submit" provider="google" variant="default">
-              <GoogleIcon /> Continue with Google
-            </LoginButton>
-          </FormRoot>
-          {process.env.AUTH_OIDC_ISSUER ? (
+        {googleOnly ? (
+          googleForm
+        ) : (
+          <EmailForm redirectTo={redirectTo ?? undefined} sso={hasWorkOS}>
             <FormRoot
               layout="none"
               action={async (formData: FormData) => {
                 "use server";
-                await signIn("oidc", {
+                await signIn("github", {
                   redirectTo: await takeRedirectTo(formData),
                 });
               }}
             >
               <RedirectToInput redirectTo={redirectTo ?? undefined} />
-              <LoginButton type="submit" provider="oidc">
-                Continue with {process.env.AUTH_OIDC_NAME ?? "SSO"}
+              <LoginButton type="submit" provider="github" variant="default">
+                <GitHubIcon /> Continue with GitHub
               </LoginButton>
             </FormRoot>
-          ) : null}
-        </EmailForm>
+            {googleForm}
+            {process.env.AUTH_OIDC_ISSUER ? (
+              <FormRoot
+                layout="none"
+                action={async (formData: FormData) => {
+                  "use server";
+                  await signIn("oidc", {
+                    redirectTo: await takeRedirectTo(formData),
+                  });
+                }}
+              >
+                <RedirectToInput redirectTo={redirectTo ?? undefined} />
+                <LoginButton type="submit" provider="oidc">
+                  Continue with {process.env.AUTH_OIDC_NAME ?? "SSO"}
+                </LoginButton>
+              </FormRoot>
+            ) : null}
+          </EmailForm>
+        )}
       </AuthPanelContent>
       <AuthPanelNote>
         By clicking continue, you agree to our{" "}

@@ -21,6 +21,7 @@ import {
   OIDCProvider,
   ResendProvider,
   WorkOSProvider,
+  googleOnly,
 } from "./providers";
 import {
   authorizeSsoSignIn,
@@ -82,13 +83,15 @@ const {
   // debug: true,
   adapter,
   logger,
-  providers: [
-    GitHubProvider,
-    GoogleProvider,
-    ...(process.env.AUTH_OIDC_ISSUER ? [OIDCProvider] : []),
-    ...(hasWorkOS ? [WorkOSProvider] : []),
-    ResendProvider,
-  ],
+  providers: googleOnly
+    ? [GoogleProvider]
+    : [
+        GitHubProvider,
+        GoogleProvider,
+        ...(process.env.AUTH_OIDC_ISSUER ? [OIDCProvider] : []),
+        ...(hasWorkOS ? [WorkOSProvider] : []),
+        ResendProvider,
+      ],
   callbacks: {
     async redirect({ url, baseUrl }) {
       // Allow relative URLs, but not protocol-relative `//evil.com` which the

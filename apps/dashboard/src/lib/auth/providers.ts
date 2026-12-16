@@ -8,6 +8,11 @@ import Google from "next-auth/providers/google";
 import Resend from "next-auth/providers/resend";
 import WorkOS from "next-auth/providers/workos";
 
+// Self-hosted installs can leave Google as the only way in. Read by the provider
+// list as well as the login page: hiding the buttons alone would leave
+// `POST /api/auth/signin/resend` open.
+export const googleOnly = process.env.AUTH_GOOGLE_ONLY === "true";
+
 export const GitHubProvider = GitHub({
   allowDangerousEmailAccountLinking: true,
 });
