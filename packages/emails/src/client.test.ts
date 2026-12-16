@@ -133,6 +133,93 @@ describe("EmailClient.sendPageUpdate - idempotency & chunking", () => {
   });
 });
 
+describe("EmailClient.sendPageUpdateBatch", () => {
+  let client: EmailClient;
+  let batchSend: MockInstance;
+
+  beforeEach(() => {
+    client = new EmailClient({
+      apiKey: "re_test_123",
+      retryBackoff: "0 millis",
+    });
+    batchSend = vi
+      .spyOn(client.client.batch, "send")
+      .mockImplementation(() => Promise.resolve(ok));
+  });
+
+  afterEach(() => {
+    batchSend.mockRestore();
+  });
+
+  function batchReq(n: number) {
+    const { subscribers: _, ...rest } = baseReq();
+    return { ...rest, subscribers: makeSubscribers(n), idempotencyKey: "k-1" };
+  }
+
+  test("sends exactly the given recipients in one call with the given key", async () => {
+    expect(await client.sendPageUpdateBatch(batchReq(100))).toEqual({
+      ok: true,
+    });
+    expect(batchSend).toHaveBeenCalledTimes(1);
+    expect(batchSend.mock.calls[0][0]).toHaveLength(100);
+    expect(batchSend.mock.calls[0][1]).toEqual({
+      idempotencyKey: "k-1",
+      signal: undefined,
+    });
+  });
+
+  test("passes the caller's abort signal to the request", async () => {
+    const controller = new AbortController();
+    await client.sendPageUpdateBatch({
+      ...batchReq(1),
+      signal: controller.signal,
+    });
+    expect(batchSend.mock.calls[0][1]).toEqual({
+      idempotencyKey: "k-1",
+      signal: controller.signal,
+    });
+  });
+
+  test("refuses more than one Resend batch instead of chunking", async () => {
+    expect(await client.sendPageUpdateBatch(batchReq(101))).toEqual({
+      ok: false,
+      code: "too_many_recipients",
+      retryable: false,
+    });
+    expect(batchSend).not.toHaveBeenCalled();
+  });
+
+  test("a failure is returned with its code and not retried in process", async () => {
+    batchSend.mockImplementation(() => Promise.resolve(fail));
+    expect(await client.sendPageUpdateBatch(batchReq(2))).toEqual({
+      ok: false,
+      code: "application_error",
+      retryable: true,
+    });
+    expect(batchSend).toHaveBeenCalledTimes(1);
+  });
+
+  test("a deterministic rejection is not retryable", async () => {
+    batchSend.mockImplementation(() => Promise.resolve(idempotencyConflict));
+    expect(await client.sendPageUpdateBatch(batchReq(1))).toEqual({
+      ok: false,
+      code: "invalid_idempotent_request",
+      retryable: false,
+    });
+  });
+
+  test("a thrown request is retryable and carries no recipient", async () => {
+    batchSend.mockImplementation(() =>
+      Promise.reject(new Error("fetch failed for user-0@example.com")),
+    );
+    expect(await client.sendPageUpdateBatch(batchReq(1))).toEqual({
+      ok: false,
+      code: "request_failed",
+      retryable: true,
+    });
+  });
+});
+
 describe("EmailClient.sendMonitorAlert", () => {
   let client: EmailClient;
   let send: MockInstance;
@@ -234,12 +321,89 @@ describe("EmailClient.sendPrivateLocationAlert", () => {
     expect(batchSend).toHaveBeenCalledTimes(0);
   });
 
+  test("sends at most 100 recipients per batch", async () => {
+    const to = Array.from({ length: 150 }, (_, i) => `m${i}@example.com`);
+    await client.sendPrivateLocationAlert({ ...req, to });
+    expect(batchSend.mock.calls.map((call) => call[0].length)).toEqual([
+      100, 50,
+    ]);
+  });
+
   test("swallows a non rate-limit failure", async () => {
     batchSend.mockRestore();
     batchSend = vi
       .spyOn(client.client.batch, "send")
       .mockImplementation(() => Promise.resolve(fail));
     await client.sendPrivateLocationAlert(req);
+    expect(batchSend).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("EmailClient.sendWebhookEndpointDisabled", () => {
+  let client: EmailClient;
+  let batchSend: MockInstance;
+
+  beforeEach(() => {
+    client = new EmailClient({ apiKey: "re_test_123" });
+    batchSend = vi
+      .spyOn(client.client.batch, "send")
+      .mockImplementation(() => Promise.resolve(ok));
+  });
+
+  afterEach(() => {
+    batchSend.mockRestore();
+  });
+
+  const req = {
+    to: ["a@example.com", "b@example.com"],
+    endpointHost: "hooks.example.com",
+    description: null,
+    reason: "gone" as const,
+    disabledAt: new Date("2026-12-14T10:30:00Z"),
+  };
+
+  test("sends one mail per member with subject, sender and body", async () => {
+    await client.sendWebhookEndpointDisabled(req);
+
+    expect(batchSend).toHaveBeenCalledTimes(1);
+    const emails = batchSend.mock.calls[0][0];
+    expect(emails.map((e: { to: string }) => e.to)).toEqual(req.to);
+    expect(emails[0].from).toBe(
+      "openstatus <notifications@notifications.openstatus.dev>",
+    );
+    expect(emails[0].subject).toBe(
+      'Webhook endpoint disabled — "hooks.example.com" stopped accepting events',
+    );
+    expect(emails[0].html).toContain("Responded 410 Gone");
+    expect(emails[0].html).toContain("14 Dec, 10:30 UTC");
+  });
+
+  test("does nothing without recipients", async () => {
+    await client.sendWebhookEndpointDisabled({ ...req, to: [] });
+    expect(batchSend).toHaveBeenCalledTimes(0);
+  });
+
+  test("sends at most 100 recipients per batch", async () => {
+    const to = Array.from({ length: 250 }, (_, i) => `m${i}@example.com`);
+    await client.sendWebhookEndpointDisabled({ ...req, to });
+    expect(batchSend.mock.calls.map((call) => call[0].length)).toEqual([
+      100, 100, 50,
+    ]);
+    expect(
+      batchSend.mock.calls.flatMap((call) =>
+        call[0].map((e: { to: string }) => e.to),
+      ),
+    ).toEqual(to);
+  });
+
+  test("a failure reaches the caller", async () => {
+    batchSend.mockRestore();
+    batchSend = vi
+      .spyOn(client.client.batch, "send")
+      .mockImplementation(() => Promise.resolve(fail));
+    await expect(client.sendWebhookEndpointDisabled(req)).rejects.toEqual({
+      name: "application_error",
+    });
     expect(batchSend).toHaveBeenCalledTimes(1);
   });
 });

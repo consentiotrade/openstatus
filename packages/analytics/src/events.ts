@@ -152,6 +152,30 @@ export const Events = {
     name: "notification_deleted",
     channel: "notification",
   },
+  CreateWebhookEndpoint: {
+    name: "webhook_endpoint_created",
+    channel: "webhook",
+  },
+  UpdateWebhookEndpoint: {
+    name: "webhook_endpoint_updated",
+    channel: "webhook",
+  },
+  DeleteWebhookEndpoint: {
+    name: "webhook_endpoint_deleted",
+    channel: "webhook",
+  },
+  RotateWebhookEndpointSecret: {
+    name: "webhook_endpoint_secret_rotated",
+    channel: "webhook",
+  },
+  SendWebhookTestEvent: {
+    name: "webhook_test_event_sent",
+    channel: "webhook",
+  },
+  ReplayWebhookDelivery: {
+    name: "webhook_delivery_replayed",
+    channel: "webhook",
+  },
   CreatePrivateLocation: {
     name: "private_location_created",
     channel: "private_location",
@@ -163,6 +187,10 @@ export const Events = {
   DeletePrivateLocation: {
     name: "private_location_deleted",
     channel: "private_location",
+  },
+  ConfigureOtel: {
+    name: "otel_export_configured",
+    channel: "monitor",
   },
   AcknowledgeIncident: {
     name: "incident_acknowledged",
@@ -280,12 +308,24 @@ export const Events = {
     name: "workspace_upgraded",
     channel: "billing",
   },
+  // A workspace started paying: a checkout without trial, or a trial that
+  // converted. `workspace_upgraded` alone misses the second half.
+  StartSubscription: {
+    name: "subscription_started",
+    channel: "billing",
+  },
   StripePortal: {
     name: "stripe_portal",
     channel: "billing",
   },
   DowngradeWorkspace: {
     name: "workspace_downgraded",
+    channel: "billing",
+  },
+  // A paying workspace's last subscription ended: the churn counterpart of
+  // `subscription_started`. A trial that ends unpaid is `trial_expired`.
+  EndSubscription: {
+    name: "subscription_ended",
     channel: "billing",
   },
   StartTrial: {

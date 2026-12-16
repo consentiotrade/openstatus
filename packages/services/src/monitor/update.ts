@@ -6,10 +6,12 @@ import { requireScope } from "../auth";
 import { type ServiceContext, withTransaction } from "../context";
 import { ValidationError } from "../errors";
 import type { Monitor } from "../types";
+import { emitEvent, emitEvents } from "../webhook/emit";
 import { heartbeatConfigChanged, syncHeartbeatDeadline } from "./heartbeat";
 import {
   assertHeartbeatNotPublic,
   assertSchedulingWithinPlan,
+  dropStoredRetiredRegions,
   getMonitorInWorkspace,
   headersToDbJson,
   monitorAuditSnapshot,
@@ -39,7 +41,6 @@ export async function updateMonitorConfig(args: {
   const { ctx } = args;
   requireScope(ctx, "monitors:write");
   const input = UpdateMonitorConfigInput.parse(args.input);
-  assertSchedulingWithinPlan(ctx.workspace.limits, input);
 
   return withTransaction(ctx, async (tx) => {
     const existing = await getMonitorInWorkspace({
@@ -72,6 +73,15 @@ export async function updateMonitorConfig(args: {
       );
     }
     assertHeartbeatNotPublic(existing, input.public);
+    const regions =
+      input.regions === undefined
+        ? undefined
+        : dropStoredRetiredRegions(input.regions, existing.regions);
+    assertSchedulingWithinPlan(
+      ctx.workspace.limits,
+      { periodicity: input.periodicity, regions },
+      existing.regions,
+    );
 
     const values: Record<string, unknown> = { updatedAt: new Date() };
     if (input.name !== undefined) values.name = input.name;
@@ -86,7 +96,7 @@ export async function updateMonitorConfig(args: {
     }
     if (input.active !== undefined) values.active = input.active;
     if (input.periodicity !== undefined) values.periodicity = input.periodicity;
-    if (input.regions !== undefined) values.regions = input.regions.join(",");
+    if (regions !== undefined) values.regions = regions.join(",");
     if (input.description !== undefined) values.description = input.description;
     if (input.public !== undefined) values.public = input.public;
     if (input.timeout !== undefined) values.timeout = input.timeout;
@@ -135,6 +145,10 @@ export async function updateMonitorConfig(args: {
       entityId: existing.id,
       before: await monitorAuditSnapshot(existing),
       after: await monitorAuditSnapshot(updated),
+    });
+    await emitEvent(tx, ctx, {
+      type: "monitor.updated",
+      data: { monitor: String(existing.id) },
     });
 
     return selectMonitorSchema.parse(updated);
@@ -221,6 +235,10 @@ export async function updateMonitorGeneral(args: {
       before: await monitorAuditSnapshot(existing),
       after: await monitorAuditSnapshot(updated),
     });
+    await emitEvent(tx, ctx, {
+      type: "monitor.updated",
+      data: { monitor: String(existing.id) },
+    });
 
     return selectMonitorSchema.parse(updated);
   });
@@ -252,6 +270,10 @@ export async function updateMonitorRetry(args: {
       before: await monitorAuditSnapshot(existing),
       after: await monitorAuditSnapshot(updated),
     });
+    await emitEvent(tx, ctx, {
+      type: "monitor.updated",
+      data: { monitor: String(existing.id) },
+    });
   });
 }
 
@@ -280,6 +302,10 @@ export async function updateMonitorFollowRedirects(args: {
       entityId: existing.id,
       before: await monitorAuditSnapshot(existing),
       after: await monitorAuditSnapshot(updated),
+    });
+    await emitEvent(tx, ctx, {
+      type: "monitor.updated",
+      data: { monitor: String(existing.id) },
     });
   });
 }
@@ -314,6 +340,10 @@ export async function updateMonitorOtel(args: {
       before: await monitorAuditSnapshot(existing),
       after: await monitorAuditSnapshot(updated),
     });
+    await emitEvent(tx, ctx, {
+      type: "monitor.updated",
+      data: { monitor: String(existing.id) },
+    });
   });
 }
 
@@ -346,6 +376,10 @@ export async function updateMonitorResponseTime(args: {
       entityId: existing.id,
       before: await monitorAuditSnapshot(existing),
       after: await monitorAuditSnapshot(updated),
+    });
+    await emitEvent(tx, ctx, {
+      type: "monitor.updated",
+      data: { monitor: String(existing.id) },
     });
   });
 }
@@ -432,5 +466,13 @@ export async function bulkUpdateMonitors(args: {
         after: await monitorAuditSnapshot(updated),
       });
     }
+    await emitEvents(
+      tx,
+      ctx,
+      updatedRows.map(({ id }) => ({
+        type: "monitor.updated" as const,
+        data: { monitor: String(id) },
+      })),
+    );
   });
 }

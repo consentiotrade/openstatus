@@ -6,9 +6,18 @@ import { runSentryCron } from "../lib/sentry";
 import { handleHeartbeatSweepCron } from "./heartbeat-sweep";
 import { runIncidentRemindersTick } from "./incident-reminders";
 import { runOAuthPruneTick } from "./oauth-prune";
-import { handleOutboxDrainCron, handleOutboxRetentionCron } from "./outbox";
+import {
+  handleGenericOutboxDrainCron,
+  handleGenericOutboxRetentionCron,
+  handleOutboxDrainCron,
+  handleOutboxRetentionCron,
+} from "./outbox";
 import { handleStatusDriftCron } from "./status-drift";
 import { runUptimeFreezeTick } from "./uptime-freeze";
+import {
+  handleWebhookEventRetentionCron,
+  handleWebhookStaleDeliveriesCron,
+} from "./webhook-retention";
 
 const logger = getLogger(["workflow"]);
 const otelLogger = getLogger(["workflow-otel"]);
@@ -42,7 +51,7 @@ function boundedResult(result: unknown): unknown {
   );
 }
 
-type ScheduledTask = {
+export type ScheduledTask = {
   name: string;
   expression: string;
   run: () => Promise<unknown>;
@@ -62,15 +71,22 @@ type ScheduledTask = {
  * Internal maintenance only, so it runs in-process rather than needing a
  * schedule added outside this repo. Every task is safe to run on both machines
  * at once: the outbox claim is atomic, drift repair is guarded by the same
- * compare-and-swap as a live check, retention deletes are idempotent, each
- * incident reminder window is claimed in Redis before it is sent, and the
- * uptime freeze writes one write-once row per monitor and month.
+ * compare-and-swap as a live check, retention deletes and the stale-delivery
+ * reconciliation are idempotent, each incident reminder window is claimed in
+ * Redis before it is sent, and the uptime freeze writes one write-once row per
+ * monitor and month.
  */
 export const SCHEDULED_TASKS: ScheduledTask[] = [
   {
     name: "outbox-drain",
     expression: "* * * * *",
     run: handleOutboxDrainCron,
+  },
+  {
+    // Separate from the monitor outbox's task, so neither delays the other.
+    name: "generic-outbox-drain",
+    expression: "* * * * *",
+    run: handleGenericOutboxDrainCron,
   },
   {
     name: "heartbeat-sweep",
@@ -89,6 +105,22 @@ export const SCHEDULED_TASKS: ScheduledTask[] = [
     name: "outbox-retention",
     expression: "17 3 * * *",
     run: handleOutboxRetentionCron,
+  },
+  {
+    name: "generic-outbox-retention",
+    expression: "23 3 * * *",
+    run: handleGenericOutboxRetentionCron,
+  },
+  {
+    // A dead letter whose hook did not run leaves its delivery pending.
+    name: "webhook-stale-deliveries",
+    expression: "*/15 * * * *",
+    run: handleWebhookStaleDeliveriesCron,
+  },
+  {
+    name: "webhook-event-retention",
+    expression: "35 3 * * *",
+    run: handleWebhookEventRetentionCron,
   },
   {
     name: "oauth-prune",
@@ -136,7 +168,13 @@ function startCheckIn(task: ScheduledTask) {
   });
 }
 
-function scheduleTask(task: ScheduledTask): RunningTask {
+export function scheduleTask(
+  task: ScheduledTask,
+  options?: {
+    startCheckInFn?: typeof startCheckIn;
+    schedule?: Schedule.Schedule<unknown, unknown>;
+  },
+): RunningTask {
   const attempt = Effect.tryPromise({
     try: () => track(task),
     catch: (error) =>
@@ -155,47 +193,85 @@ function scheduleTask(task: ScheduledTask): RunningTask {
           ),
         );
 
+  const checkInStarter = options?.startCheckInFn ?? startCheckIn;
+
   const body = Effect.suspend(() => {
-    const checkIn = startCheckIn(task);
+    // A throw here would be a defect that `Effect.catch` skips, ending the
+    // schedule for good, so a Sentry failure only costs this run's check-in.
+    let checkIn: ReturnType<typeof checkInStarter>;
+    try {
+      checkIn = checkInStarter(task);
+    } catch (error) {
+      logger.error("Scheduled task check-in start failed", {
+        task: task.name,
+        error_message: error instanceof Error ? error.message : String(error),
+      });
+      checkIn = undefined;
+    }
     const startedAt = Date.now();
     return bounded.pipe(
       Effect.tap((result) =>
-        Effect.promise(async () => {
-          // check-in first: if it throws, the catch below emits the only event
-          await checkIn?.cronCompleted();
-          emitTaskEvent(task, startedAt, "success", {
-            result: boundedResult(result),
-          });
+        Effect.tryPromise({
+          try: async () => {
+            // check-in first: if it throws, the catch below emits the only event
+            await checkIn?.cronCompleted();
+            emitTaskEvent(task, startedAt, "success", {
+              result: boundedResult(result),
+            });
+          },
+          catch: (error) =>
+            error instanceof Error ? error : new Error(String(error)),
         }),
       ),
       Effect.catch((error) =>
-        Effect.promise(async () => {
-          emitTaskEvent(task, startedAt, "error", {
-            error_message: error.message,
-          });
-          logger.error("Scheduled task failed", {
-            task: task.name,
-            error_message: error.message,
-          });
-          Sentry.captureException(error);
-          await checkIn?.cronFailed();
-        }),
+        Effect.tryPromise({
+          try: async () => {
+            emitTaskEvent(task, startedAt, "error", {
+              error_message: error.message,
+            });
+            logger.error("Scheduled task failed", {
+              task: task.name,
+              error_message: error.message,
+            });
+            Sentry.captureException(error);
+            await checkIn?.cronFailed();
+          },
+          catch: (checkInError) =>
+            checkInError instanceof Error
+              ? checkInError
+              : new Error(String(checkInError)),
+        }).pipe(
+          Effect.catch((checkInError) =>
+            Effect.sync(() => {
+              logger.error("Scheduled task error handler failed", {
+                task: task.name,
+                error_message: checkInError.message,
+              });
+            }),
+          ),
+        ),
       ),
     );
   });
 
   return Effect.runFork(
-    Effect.repeat(body, Schedule.cron(task.expression)).pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          logger.error("Scheduled task stopped", {
-            task: task.name,
-            error_message: String(error),
-          });
-          Sentry.captureException(
-            new Error(`Scheduled task ${task.name} stopped: ${String(error)}`),
-          );
-        }),
+    Effect.schedule(
+      body,
+      options?.schedule ?? Schedule.cron(task.expression),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.sync(() => {
+              const message = Cause.pretty(cause);
+              logger.error("Scheduled task stopped", {
+                task: task.name,
+                error_message: message,
+              });
+              Sentry.captureException(
+                new Error(`Scheduled task ${task.name} stopped: ${message}`),
+              );
+            }),
       ),
     ),
   );
@@ -203,7 +279,7 @@ function scheduleTask(task: ScheduledTask): RunningTask {
 
 export function startScheduler(): void {
   if (running.length > 0) return;
-  running = SCHEDULED_TASKS.map(scheduleTask);
+  running = SCHEDULED_TASKS.map((task) => scheduleTask(task));
   logger.info("Started in-process scheduler", {
     tasks: SCHEDULED_TASKS.map((task) => `${task.name}@${task.expression}`),
   });
