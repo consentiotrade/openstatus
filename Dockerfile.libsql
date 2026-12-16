@@ -1,0 +1,21 @@
+# The upstream libSQL server binary, unchanged, on a minimal runtime.
+#
+# The upstream image runs it on Debian 11 and starts as root to switch user with gosu.
+# sqld only links glibc and libgcc, so none of that is needed. It runs as the same user
+# (666), so it can open a data directory written by the upstream image.
+# There is no entrypoint script: configure sqld with its own flags or SQLD_* variables,
+# and set SQLD_DB_PATH=iku.db to keep the path the upstream image uses.
+#
+#   podman build -f Dockerfile.libsql -t libsql-server .
+
+# ghcr.io/tursodatabase/libsql-server:d6c75af, the build used in docker-compose.yaml
+FROM ghcr.io/tursodatabase/libsql-server@sha256:6dd3eb276d9d3604e4a48ac4a999a2e267814732d57d7e94c04ba71482333a67 AS upstream
+
+# gcr.io/distroless/cc-debian13:nonroot
+FROM gcr.io/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+COPY --from=upstream /bin/sqld /bin/sqld
+COPY --from=upstream --chown=666:666 /var/lib/sqld/ /var/lib/sqld/
+WORKDIR /var/lib/sqld
+USER 666:666
+EXPOSE 8080
+ENTRYPOINT ["/bin/sqld"]

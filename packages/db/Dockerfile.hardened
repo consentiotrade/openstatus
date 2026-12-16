@@ -1,0 +1,23 @@
+# Minimal runtime for the one-shot migration job.
+#
+# The upstream image ships a full Debian, npm and the TypeScript compiler. The job only
+# needs Node (which strips the types itself), drizzle and the libSQL client. There is no
+# shell and no package manager in the image.
+#
+#   podman build -f packages/db/Dockerfile -t openstatus-db-migrate-builder .
+#   podman build -f packages/db/Dockerfile.hardened \
+#     --build-arg BUILDER=localhost/openstatus-db-migrate-builder -t openstatus-db-migrate .
+ARG BUILDER
+FROM ${BUILDER} AS builder
+USER 0:0
+# Optional peer of @t3-oss/env-core, a native Go binary that nothing runs here.
+RUN rm -rf /app/node_modules/.pnpm/typescript@* /app/node_modules/.pnpm/@typescript+*
+
+# gcr.io/distroless/nodejs24-debian13:nonroot
+FROM gcr.io/distroless/nodejs24-debian13@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe
+COPY --from=builder --chown=1000:1000 /app/node_modules/ /app/node_modules/
+COPY --from=builder --chown=1000:1000 /app/packages/db/ /app/packages/db/
+WORKDIR /app/packages/db
+USER 1000:1000
+# The entrypoint is node.
+CMD ["src/migrate.mts"]
