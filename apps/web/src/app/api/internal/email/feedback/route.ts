@@ -1,4 +1,4 @@
-import { FeedbackEmail, sendEmail } from "@openstatus/emails";
+import { FeedbackEmail, senderFrom, sendEmail } from "@openstatus/emails";
 import { listSignupEmails } from "@openstatus/services/user";
 import type { NextRequest } from "next/server";
 
@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
   let sent = 0;
   for (const email of emails) {
     await sendEmail({
-      from: "Thibault from openstatus <thibault@openstatus.dev>",
+      from: senderFrom("Thibault from openstatus <thibault@openstatus.dev>"),
       subject: "One quick question",
       to: [email],
       react: FeedbackEmail(),
