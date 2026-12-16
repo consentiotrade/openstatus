@@ -1,0 +1,23 @@
+# Minimal runtime for the Next.js apps (dashboard, status-page).
+#
+# The upstream runtime stage ships a full Debian and the whole workspace node_modules,
+# build tools included. This one keeps Node and the files traced by Next.js
+# (.next/standalone). There is no shell and no package manager in the image.
+#
+#   podman build --target builder -f apps/dashboard/Dockerfile -t openstatus-dashboard-builder .
+#   podman build -f Dockerfile.hardened --build-arg APP=dashboard \
+#     --build-arg BUILDER=localhost/openstatus-dashboard-builder -t openstatus-dashboard .
+ARG BUILDER
+FROM ${BUILDER} AS builder
+
+# gcr.io/distroless/nodejs24-debian13:nonroot
+FROM gcr.io/distroless/nodejs24-debian13@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe
+ARG APP
+COPY --from=builder --chown=1000:1000 /app/apps/${APP}/.next/standalone/ /app/
+COPY --from=builder --chown=1000:1000 /app/apps/${APP}/.next/static/ /app/apps/${APP}/.next/static/
+COPY --from=builder --chown=1000:1000 /app/apps/${APP}/public/ /app/apps/${APP}/public/
+WORKDIR /app/apps/${APP}
+USER 1000:1000
+EXPOSE 3000
+# The entrypoint is node.
+CMD ["server.js"]
