@@ -40,6 +40,9 @@ allowBuilds:
 overrides:
   "@google-cloud/pubsub>@opentelemetry/semantic-conventions": 1.45.0
   "@google-cloud/pubsub>@opentelemetry/api": 1.10.0
+  # Security fixes for the self-hosted images (CVE-2026-109383, -109869, -87018, -140009).
+  "undici@6": ^6.29.1
+  "ws@8": ^8.23.0
 autoInstallPeers: true
 # `turbo` is deliberately pinned literally in package.json rather than listed
 # here: Vercel can't read a version through `catalog:`, and on failing to infer
