@@ -1,0 +1,40 @@
+# Minimal runtimes for the monitoring services: server (API), workflows, private-location
+# (receives the results). No shell and no package manager in the images.
+#
+#   for s in server workflows; do
+#     podman build --target build -f apps/$s/Dockerfile -t openstatus-$s-builder .
+#     podman build --target $s -f Dockerfile.monitoring -t openstatus-$s .
+#   done
+#   podman build --target builder -t openstatus-private-location-builder apps/private-location
+#   podman build --target private-location -f Dockerfile.monitoring -t openstatus-private-location .
+#
+# The probe already runs on an empty image upstream:
+#   podman build -f apps/checker/private-location.Dockerfile -t openstatus-probe apps/checker
+
+# gcr.io/distroless/nodejs26-debian13:nonroot
+FROM gcr.io/distroless/nodejs26-debian13@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9 AS node
+ENV NODE_ENV=production
+USER 1000:1000
+EXPOSE 3000
+
+FROM node AS server
+COPY --from=localhost/openstatus-server-builder --chown=1000:1000 /app/apps/server/dist /app/dist
+WORKDIR /app
+# The entrypoint is node.
+CMD ["dist/serve.mjs"]
+
+FROM node AS workflows
+COPY --from=localhost/openstatus-workflows-builder --chown=1000:1000 /app/apps/workflows/dist /app/apps/workflows/dist
+COPY --from=localhost/openstatus-workflows-builder --chown=1000:1000 /tmp/sc/node_modules /app/apps/workflows/node_modules
+# Its local copy of the database. With a read-only root, mount a writable volume here.
+COPY --from=localhost/openstatus-workflows-builder --chown=1000:1000 /app/data /app/data
+WORKDIR /app/apps/workflows
+CMD ["dist/serve.mjs"]
+
+# gcr.io/distroless/cc-debian13:nonroot. The binary uses cgo, so it needs glibc.
+FROM gcr.io/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS private-location
+COPY --from=localhost/openstatus-private-location-builder --chown=1000:1000 /go/src/app/private-location /opt/bin/private-location
+ENV TZ=UTC GIN_MODE=release
+USER 1000:1000
+EXPOSE 8080
+ENTRYPOINT ["/opt/bin/private-location"]
