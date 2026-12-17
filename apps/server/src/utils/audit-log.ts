@@ -1,10 +1,13 @@
-import { AuditLog, Tinybird } from "@openstatus/tinybird";
+import { AuditLog, NoopTinybird, Tinybird } from "@openstatus/tinybird";
 
 import { env } from "@/env";
 
-const tb = new Tinybird({
-  token: env.TINY_BIRD_API_KEY,
-  baseUrl: env.TINYBIRD_URL,
-});
+// Without Tinybird a refused write would stop the incident and its alerts.
+const tb = env.TINYBIRD_NOOP
+  ? new NoopTinybird()
+  : new Tinybird({
+      token: env.TINY_BIRD_API_KEY,
+      baseUrl: env.TINYBIRD_URL,
+    });
 
 export const checkerAudit = new AuditLog({ tb });
