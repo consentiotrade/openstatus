@@ -12,6 +12,7 @@ import {
   handleOutboxDrainCron,
   handleOutboxRetentionCron,
 } from "./outbox";
+import { runPrivateLocationHealth } from "./private-location-health";
 import { handleStatusDriftCron } from "./status-drift";
 import { runUptimeFreezeTick } from "./uptime-freeze";
 import {
@@ -101,6 +102,17 @@ export const SCHEDULED_TASKS: ScheduledTask[] = [
     expression: "*/5 * * * *",
     run: handleStatusDriftCron,
   },
+  // The hosted service calls this one over HTTP. Self-hosted, nothing else would
+  // tell the members that a probe went silent.
+  ...(process.env.SELF_HOST === "true"
+    ? [
+        {
+          name: "private-location-health",
+          expression: "*/10 * * * *",
+          run: () => runPrivateLocationHealth(),
+        },
+      ]
+    : []),
   {
     name: "outbox-retention",
     expression: "17 3 * * *",
