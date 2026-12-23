@@ -161,7 +161,7 @@ catalog:
   feed: 6.0.0
   geist: 1.9.2
   gray-matter: 4.0.3
-  hono: 4.13.21
+  hono: 4.13.26
   hono-rate-limiter: 0.5.4
   ip-cidr: 4.0.2
   isomorphic-dompurify: 4.8.0
